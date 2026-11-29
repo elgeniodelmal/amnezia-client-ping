@@ -75,7 +75,7 @@ object Log {
                 _saveLogs = value
                 Prefs.save(PREFS_SAVE_LOGS_KEY, value)
                 if (isAwgProcess) {
-                    if (value) startAwgLogcatReader() else stopAwgLogcatReader()
+                    startAwgLogcatReader()
                 }
             }
         }
@@ -124,6 +124,9 @@ object Log {
         logFile = current
         isAwgProcess = processName.endsWith(AWG_SERVICE_PROCESS_SUFFIX)
         saveLogs = Prefs.load(PREFS_SAVE_LOGS_KEY)
+        if (isAwgProcess) {
+            startAwgLogcatReader()
+        }
     }
 
     @JvmStatic
@@ -192,6 +195,30 @@ object Log {
         }
     }
 
+
+    private fun savePingV45(line: String) {
+        if (!line.contains("Sending handshake initiation") &&
+            !line.contains("Received handshake response")) {
+            return
+        }
+
+        try {
+            if (!logDir.exists() && !logDir.mkdirs()) {
+                return
+            }
+
+            val file = File(logDir, "ping-v45.log")
+
+            if (file.length() > 32768) {
+                file.writeText("")
+            }
+
+            file.appendText("$line\n")
+        } catch (e: IOException) {
+            NativeLog.w(TAG, "Ping telemetry write failed")
+        }
+    }
+
     private fun startAwgLogcatReader() {
         synchronized(awgLogcatLock) {
             if (awgLogcatReader == null) {
@@ -246,7 +273,10 @@ object Log {
             try {
                 logcat.inputStream.bufferedReader().useLines { lines ->
                     lines.filter { it.contains(AWG_LOGCAT_TAG_PREFIX) }.forEach {
-                        if (!stopped) saveLogMsg("$it\n")
+                        if (!stopped) {
+                            savePingV45(it)
+                            if (saveLogs) saveLogMsg("$it\n")
+                        }
                     }
                 }
                 if (!stopped) NativeLog.w(TAG, "Logcat exited unexpectedly")

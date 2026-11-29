@@ -2,6 +2,9 @@
 
 #include <QJsonDocument>
 #include <QDateTime>
+#include <QFile>
+#include <QFileInfo>
+#include <QDir>
 #include <QTimeZone>
 #include <QRegularExpression>
 #include "core/controllers/logsController.h"
@@ -141,11 +144,18 @@ int ServerLatencyController::handshakeRttMs() const
     if (!m_connectionController->isConnected())
         return -1;
 
-    const QString log = LogsController::readTail(
-        LogsController::Stream::Tunnel,
-        nullptr,
-        128 * 1024
-    );
+    QString log;
+    const QStringList paths =
+        LogsController::files(LogsController::Stream::Tunnel);
+
+    if (!paths.isEmpty()) {
+        const QDir dir = QFileInfo(paths.last()).absoluteDir();
+        QFile file(dir.filePath(QStringLiteral("ping-v45.log")));
+
+        if (file.open(QIODevice::ReadOnly)) {
+            log = QString::fromUtf8(file.read(65536));
+        }
+    }
 
     static const QRegularExpression pattern(
         QStringLiteral(

@@ -341,7 +341,7 @@ PageType {
                     rtt = ServerLatencyController.handshakeRttMs()
 
                     if (rtt !== lastLogged) {
-                        console.log("[PingV44] Handshake RTT:", rtt)
+                        console.log("[PingV45] Handshake RTT:", rtt)
                         lastLogged = rtt
                     }
                 }
@@ -360,8 +360,8 @@ PageType {
                     font.pixelSize: 15
 
                     text: handshakeV44.rtt > 0
-                        ? "Handshake RTT: " + handshakeV44.rtt + " мс"
-                        : "Handshake RTT: —"
+                        ? "AWG RTT: " + handshakeV44.rtt + " мс"
+                        : "AWG RTT: ожидание"
 
                     color: {
                         var ms = handshakeV44.rtt
