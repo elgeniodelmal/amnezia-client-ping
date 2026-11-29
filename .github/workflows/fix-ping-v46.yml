@@ -1,0 +1,659 @@
+name: Apply Ping V4.6
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+      - name: Apply V46 changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ping-v46.patch" <<'PING_V46_PATCH'
+          diff --git a/client/core/controllers/serverLatencyController.cpp b/client/core/controllers/serverLatencyController.cpp
+          index becd00e..aaecc2f 100644
+          --- a/client/core/controllers/serverLatencyController.cpp
+          +++ b/client/core/controllers/serverLatencyController.cpp
+          @@ -31,10 +31,7 @@ ServerLatencyController::ServerLatencyController(ServersController *serversContr
+           
+           void ServerLatencyController::testAllServers()
+           {
+          -    if (m_connectionController->isConnected()) {
+          -        testDefaultServer();
+          -        return;
+          -    }
+          +    if (m_connectionController->isConnected()) return;
+           
+               for (const ServerDescription &server :
+                    m_serversController->buildServerDescriptions(m_settingsController->isAmneziaDnsEnabled())) {
+          @@ -44,6 +41,7 @@ void ServerLatencyController::testAllServers()
+           
+           void ServerLatencyController::testDefaultServer()
+           {
+          +    if (m_connectionController->isConnected()) return;
+               const QString defaultServerId = m_serversController->getDefaultServerId();
+               for (const ServerDescription &server :
+                    m_serversController->buildServerDescriptions(m_settingsController->isAmneziaDnsEnabled())) {
+          diff --git a/client/core/utils/latencyProbe.cpp b/client/core/utils/latencyProbe.cpp
+          index a4f95d8..06a4b5b 100644
+          --- a/client/core/utils/latencyProbe.cpp
+          +++ b/client/core/utils/latencyProbe.cpp
+          @@ -221,7 +221,7 @@ void LatencyProbe::startWithAddress(const QHostAddress &address)
+                       << "Port:" << m_endpoint.port
+                       << "TCP:" << m_endpoint.isTcpTransport;
+               const bool canUseIcmp = address.protocol() == QAbstractSocket::IPv4Protocol;
+          -    const bool canUseTcp = m_endpoint.port != 0;
+          +    const bool canUseTcp = m_endpoint.isTcpTransport && m_endpoint.port != 0;
+           
+               if (canUseTcp && (m_endpoint.isTcpTransport || !canUseIcmp)) {
+                   startSampling(Method::Tcp);
+          @@ -364,7 +364,7 @@ void LatencyProbe::completeSample(int phase, std::optional<int> replyTimeMs)
+                   return;
+               }
+           
+          -    if (m_method == Method::Icmp && m_replyTimesMs.isEmpty() && m_endpoint.port != 0) {
+          +    if (m_method == Method::Icmp && m_replyTimesMs.isEmpty() && m_endpoint.isTcpTransport && m_endpoint.port != 0) {
+                   startSampling(Method::Tcp);
+                   return;
+               }
+          @@ -380,7 +380,7 @@ void LatencyProbe::onIcmpUnavailable(int phase)
+               if (phase != m_phase) {
+                   return;
+               }
+          -    if (m_endpoint.port != 0) {
+          +    if (m_endpoint.isTcpTransport && m_endpoint.port != 0) {
+                   startSampling(Method::Tcp);
+               } else {
+                   finish(LatencyResult { });
+          diff --git a/client/translations/amneziavpn_ru_RU.ts b/client/translations/amneziavpn_ru_RU.ts
+          index 8b9488e..1c7bf16 100644
+          --- a/client/translations/amneziavpn_ru_RU.ts
+          +++ b/client/translations/amneziavpn_ru_RU.ts
+          @@ -3502,6 +3502,10 @@ Create one from the current settings.</source>
+           </context>
+           <context>
+               <name>PageSettingsApiAvailableCountries</name>
+          +    <message>
+          +        <source>Not measured</source>
+          +        <translation>Не измерено</translation>
+          +    </message>
+               <message>
+                   <location filename="../ui/qml/Pages2/PageSettingsApiAvailableCountries.qml" line="253"/>
+                   <source>Subscription expired</source>
+          @@ -4127,6 +4131,14 @@ Create one from the current settings.</source>
+           </context>
+           <context>
+               <name>PageSettingsApplication</name>
+          +    <message>
+          +        <source>HTTPS: auto-refresh</source>
+          +        <translation>HTTPS: автообновление</translation>
+          +    </message>
+          +    <message>
+          +        <source>Manual</source>
+          +        <translation>Вручную</translation>
+          +    </message>
+               <message>
+                   <location filename="../ui/qml/Pages2/PageSettingsApplication.qml" line="35"/>
+                   <source>Application</source>
+          @@ -7307,6 +7319,10 @@ FileZilla или другие SFTP-клиенты, а также смонтир
+           </context>
+           <context>
+               <name>SortCountriesDrawer</name>
+          +    <message>
+          +        <source>By last HTTPS delay</source>
+          +        <translation>По последней задержке HTTPS</translation>
+          +    </message>
+               <message>
+                   <location filename="../ui/qml/Components/SortCountriesDrawer.qml" line="30"/>
+                   <source>Filters</source>
+          diff --git a/client/ui/controllers/serverLatencyUiController.cpp b/client/ui/controllers/serverLatencyUiController.cpp
+          index 018bb0b..5c2b460 100644
+          --- a/client/ui/controllers/serverLatencyUiController.cpp
+          +++ b/client/ui/controllers/serverLatencyUiController.cpp
+          @@ -1,6 +1,7 @@
+           #include "serverLatencyUiController.h"
+           
+           #include <QQmlEngine>
+          +#include <QSettings>
+           
+           #include "core/controllers/serversController.h"
+           #include "ui/models/serversModel.h"
+          @@ -79,3 +80,35 @@ int ServerLatencyUiController::handshakeRttMs() const
+           {
+               return m_latencyController->handshakeRttMs();
+           }
+          +
+          +namespace {
+          +bool validHttpsInterval(int seconds)
+          +{
+          +    switch (seconds) {
+          +    case 0: case 3: case 5: case 10: case 15: case 30: case 60: case 120: case 300: return true;
+          +    default: return false;
+          +    }
+          +}
+          +}
+          +
+          +int ServerLatencyUiController::httpsIntervalSeconds() const
+          +{
+          +    const int seconds = QSettings().value(QStringLiteral("PingV46/HttpsIntervalSeconds"), 10).toInt();
+          +    return validHttpsInterval(seconds) ? seconds : 10;
+          +}
+          +
+          +void ServerLatencyUiController::setHttpsIntervalSeconds(int seconds)
+          +{
+          +    if (!validHttpsInterval(seconds) || seconds == httpsIntervalSeconds()) return;
+          +    QSettings().setValue(QStringLiteral("PingV46/HttpsIntervalSeconds"), seconds);
+          +    emit httpsIntervalSecondsChanged();
+          +}
+          +
+          +QString ServerLatencyUiController::defaultCountryCode() const
+          +{
+          +    const auto descriptions = m_serversController->buildServerDescriptions(false);
+          +    for (const auto &server : descriptions) {
+          +        if (server.serverId == m_serversController->getDefaultServerId()) return server.apiServerCountryCode;
+          +    }
+          +    return {};
+          +}
+          diff --git a/client/ui/controllers/serverLatencyUiController.h b/client/ui/controllers/serverLatencyUiController.h
+          index 06d69d7..87981a3 100644
+          --- a/client/ui/controllers/serverLatencyUiController.h
+          +++ b/client/ui/controllers/serverLatencyUiController.h
+          @@ -12,6 +12,7 @@ class ServerLatencyUiController : public QObject
+           {
+               Q_OBJECT
+           
+          +    Q_PROPERTY(int httpsIntervalSeconds READ httpsIntervalSeconds WRITE setHttpsIntervalSeconds NOTIFY httpsIntervalSecondsChanged)
+               Q_PROPERTY(bool isTesting READ isTesting NOTIFY testingChanged)
+               Q_PROPERTY(int defaultServerLatencyMs READ defaultServerLatencyMs NOTIFY defaultServerLatencyChanged)
+               Q_PROPERTY(int defaultServerQuality READ defaultServerQuality NOTIFY defaultServerLatencyChanged)
+          @@ -19,6 +20,9 @@ class ServerLatencyUiController : public QObject
+           
+           public:
+               Q_INVOKABLE int handshakeRttMs() const;
+          +    Q_INVOKABLE QString defaultCountryCode() const;
+          +    int httpsIntervalSeconds() const;
+          +    void setHttpsIntervalSeconds(int seconds);
+               explicit ServerLatencyUiController(ServerLatencyController *latencyController, ServersController *serversController,
+                                                  ServersModel *serversModel, QObject *parent = nullptr);
+           
+          @@ -35,6 +39,7 @@ public slots:
+               void onDefaultServerChanged();
+           
+           signals:
+          +    void httpsIntervalSecondsChanged();
+               void testingChanged();
+               void defaultServerLatencyChanged();
+           
+          diff --git a/client/ui/models/api/apiCountryListModel.cpp b/client/ui/models/api/apiCountryListModel.cpp
+          index c03a77f..bccf65f 100644
+          --- a/client/ui/models/api/apiCountryListModel.cpp
+          +++ b/client/ui/models/api/apiCountryListModel.cpp
+          @@ -3,6 +3,8 @@
+           #include <algorithm>
+           
+           #include <QCollator>
+          +#include <QSettings>
+          +#include <QDateTime>
+           #include <QLocale>
+           
+           #include "apiCountryModel.h"
+          @@ -264,7 +266,8 @@ int ApiCountryListModel::sortMode() const
+           
+           void ApiCountryListModel::setSortMode(int mode)
+           {
+          -    const int normalized = mode == Alphabetical ? Alphabetical : ByRegion;
+          +    const int normalized = mode == Alphabetical ? Alphabetical :
+          +        (mode == ByHttpsLatency && m_useCaseSet == UseCaseSet::Connection ? ByHttpsLatency : ByRegion);
+               if (m_sortMode == normalized) {
+                   return;
+               }
+          @@ -1039,10 +1042,22 @@ void ApiCountryListModel::rebuild()
+               }
+           
+               const QCollator collator = displayCollator();
+          -    auto byLevelThenName = [this, &collator](const Candidate &left, const Candidate &right) {
+          +    QHash<QString, int> latencySnapshot;
+          +    if (m_sortMode == ByHttpsLatency) {
+          +        for (const auto &location : m_locations)
+          +            latencySnapshot.insert(location.countryCode, httpsLatency(location.countryCode));
+          +    }
+          +    auto byLevelThenName = [this, &collator, &latencySnapshot](const Candidate &left, const Candidate &right) {
+                   if (left.level != right.level) {
+                       return left.level < right.level;
+                   }
+          +        if (m_sortMode == ByHttpsLatency) {
+          +            const int a = latencySnapshot.value(m_locations.at(left.locationIndex).countryCode, -1);
+          +            const int b = latencySnapshot.value(m_locations.at(right.locationIndex).countryCode, -1);
+          +            const int av = a < 0 ? 999999 : a;
+          +            const int bv = b < 0 ? 999999 : b;
+          +            if (av != bv) return av < bv;
+          +        }
+                   return collator.compare(m_locations.at(left.locationIndex).displayName,
+                                           m_locations.at(right.locationIndex).displayName) < 0;
+               };
+          @@ -1164,3 +1179,50 @@ QVector<ApiCountryListModel::Row> ApiCountryListModel::buildRows() const
+           
+               return rows;
+           }
+          +
+          +namespace {
+          +QString pingHistoryKey(const QString &serverId, const QString &countryCode, const QString &protocol)
+          +{
+          +    return QStringLiteral("PingV46/History/") + QString::fromLatin1(serverId.toUtf8().toHex())
+          +        + '/' + QString::fromLatin1(protocol.toUtf8().toHex()) + '/' + QString::fromLatin1(countryCode.toUtf8().toHex());
+          +}
+          +}
+          +
+          +void ApiCountryListModel::setLatencyProtocol(const QString &protocol)
+          +{
+          +    if (m_latencyProtocol == protocol) return;
+          +    m_latencyProtocol = protocol;
+          +    emit latencyHistoryChanged();
+          +    if (m_sortMode == ByHttpsLatency) rebuild();
+          +}
+          +
+          +void ApiCountryListModel::recordHttpsLatency(const QString &serverId, const QString &countryCode,
+          +                                           const QString &protocol, int milliseconds)
+          +{
+          +    if (serverId.isEmpty() || countryCode.isEmpty() || protocol.isEmpty() || milliseconds <= 0 || milliseconds > 8000) return;
+          +    const auto key = pingHistoryKey(serverId, countryCode, protocol);
+          +    QSettings settings;
+          +    settings.setValue(key + QStringLiteral("/ms"), milliseconds);
+          +    settings.setValue(key + QStringLiteral("/time"), QDateTime::currentMSecsSinceEpoch());
+          +    if (m_source && m_source->serverId() == serverId && m_latencyProtocol == protocol) {
+          +        emit latencyHistoryChanged();
+          +        if (m_sortMode == ByHttpsLatency) rebuild();
+          +    }
+          +}
+          +
+          +int ApiCountryListModel::httpsLatency(const QString &countryCode) const
+          +{
+          +    if (!m_source || m_source->serverId().isEmpty() || m_latencyProtocol.isEmpty()) return -1;
+          +    const auto key = pingHistoryKey(m_source->serverId(), countryCode, m_latencyProtocol);
+          +    QSettings settings;
+          +    const auto age = QDateTime::currentMSecsSinceEpoch() - settings.value(key + QStringLiteral("/time"), 0).toLongLong();
+          +    if (age < 0 || age > 86400000) return -1;
+          +    return settings.value(key + QStringLiteral("/ms"), -1).toInt();
+          +}
+          +
+          +QString ApiCountryListModel::httpsLatencyAge(const QString &countryCode) const
+          +{
+          +    if (httpsLatency(countryCode) < 0) return {};
+          +    const auto key = pingHistoryKey(m_source->serverId(), countryCode, m_latencyProtocol);
+          +    return QDateTime::fromMSecsSinceEpoch(QSettings().value(key + QStringLiteral("/time")).toLongLong()).toString(QStringLiteral("dd.MM HH:mm"));
+          +}
+          diff --git a/client/ui/models/api/apiCountryListModel.h b/client/ui/models/api/apiCountryListModel.h
+          index 7a2db81..fa097b0 100644
+          --- a/client/ui/models/api/apiCountryListModel.h
+          +++ b/client/ui/models/api/apiCountryListModel.h
+          @@ -35,7 +35,8 @@ public:
+           
+               enum SortMode {
+                   ByRegion = 0,
+          -        Alphabetical = 1
+          +        Alphabetical = 1,
+          +        ByHttpsLatency = 2
+               };
+               Q_ENUM(SortMode)
+           
+          @@ -50,6 +51,7 @@ public:
+               int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+               QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+           
+          +    Q_PROPERTY(QString latencyProtocol READ latencyProtocol WRITE setLatencyProtocol NOTIFY latencyHistoryChanged)
+               Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
+               Q_PROPERTY(int sortMode READ sortMode WRITE setSortMode NOTIFY sortModeChanged)
+               Q_PROPERTY(bool isSearchActive READ isSearchActive NOTIFY searchTextChanged)
+          @@ -61,6 +63,12 @@ public:
+               Q_PROPERTY(QVariantList useCases READ useCases NOTIFY useCasesChanged)
+               Q_PROPERTY(int favoritesLimit READ favoritesLimit CONSTANT)
+           
+          +    QString latencyProtocol() const { return m_latencyProtocol; }
+          +    void setLatencyProtocol(const QString &protocol);
+          +    Q_INVOKABLE void recordHttpsLatency(const QString &serverId, const QString &countryCode,
+          +                                        const QString &protocol, int milliseconds);
+          +    Q_INVOKABLE int httpsLatency(const QString &countryCode) const;
+          +    Q_INVOKABLE QString httpsLatencyAge(const QString &countryCode) const;
+               QString searchText() const;
+               void setSearchText(const QString &text);
+           
+          @@ -106,6 +114,7 @@ public slots:
+               Q_INVOKABLE int rowForSectionHeader(const QString &sectionKey) const;
+           
+           signals:
+          +    void latencyHistoryChanged();
+               void searchTextChanged();
+               void sortModeChanged();
+               void groupingChanged();
+          @@ -124,6 +133,7 @@ protected:
+               QHash<int, QByteArray> roleNames() const override;
+           
+           private:
+          +    QString m_latencyProtocol;
+               struct SearchIndex
+               {
+                   QStringList exact;
+          diff --git a/client/ui/qml/Components/ServerLatencyBadge.qml b/client/ui/qml/Components/ServerLatencyBadge.qml
+          index 17e7fa1..ccb2c34 100644
+          --- a/client/ui/qml/Components/ServerLatencyBadge.qml
+          +++ b/client/ui/qml/Components/ServerLatencyBadge.qml
+          @@ -23,6 +23,7 @@ RowLayout {
+               CaptionTextType {
+                   visible: !root.testing
+                   text: root.latencyMs >= 0 ? qsTr("%1 ms").arg(root.latencyMs) : qsTr("No reply")
+          +        color: root.latencyMs < 0 ? "#999999" : root.latencyMs < 150 ? "#4CAF50" : root.latencyMs < 250 ? "#FFC107" : root.latencyMs < 350 ? "#FF9800" : "#F44336"
+                   wrapMode: Text.NoWrap
+               }
+           }
+          diff --git a/client/ui/qml/Components/SortCountriesDrawer.qml b/client/ui/qml/Components/SortCountriesDrawer.qml
+          index 7934602..900e8a1 100644
+          --- a/client/ui/qml/Components/SortCountriesDrawer.qml
+          +++ b/client/ui/qml/Components/SortCountriesDrawer.qml
+          @@ -9,6 +9,7 @@ SheetType {
+               id: root
+           
+               property var listModel: null
+          +    property bool allowHttpsSort: false
+           
+               expandedHeight: content.implicitHeight + 24 + PageController.safeAreaBottomMargin
+           
+          @@ -62,5 +63,19 @@ SheetType {
+                           root.close()
+                       }
+                   }
+          +
+          +        RadioItemType {
+          +            visible: root.allowHttpsSort
+          +            Layout.fillWidth: true
+          +            Layout.leftMargin: 16
+          +            Layout.rightMargin: 16
+          +            Layout.preferredHeight: 80
+          +            text: qsTr("By last HTTPS delay")
+          +            checked: root.listModel !== null && root.listModel.sortMode === 2
+          +            onClicked: {
+          +                root.listModel.sortMode = 2
+          +                root.close()
+          +            }
+          +        }
+               }
+           }
+          diff --git a/client/ui/qml/Pages2/PageHome.qml b/client/ui/qml/Pages2/PageHome.qml
+          index ef34d35..a591635 100644
+          --- a/client/ui/qml/Pages2/PageHome.qml
+          +++ b/client/ui/qml/Pages2/PageHome.qml
+          @@ -171,6 +171,19 @@ PageType {
+                           property bool attempted: false
+                           property var request: null
+                           property double startedAt: 0
+          +                property bool initialized: false
+          +                property bool autoEnabled: ServerLatencyController.httpsIntervalSeconds > 0
+          +                readonly property bool canProbe: root.visible && visible
+          +                    && Qt.application.state === Qt.ApplicationActive
+          +                    && !ConnectionController.isConnectionInProgress
+          +                onCanProbeChanged: {
+          +                    if (!initialized) return
+          +                    if (!canProbe) cancelTest()
+          +                    else if (autoEnabled) testLatency()
+          +                }
+          +                onAutoEnabledChanged: {
+          +                    if (initialized && autoEnabled && canProbe) testLatency()
+          +                }
+           
+                           function cancelTest() {
+                               var oldRequest = request
+          @@ -183,12 +196,19 @@ PageType {
+                           }
+           
+                           function testLatency() {
+          -                    if (testing)
+          +                    if (!initialized || testing || !canProbe)
+                                   return
+           
+                               testing = true
+                               attempted = true
+           
+          +                    const serverId = ServersUiController.defaultServerId
+          +                    const countryCode = ServerLatencyController.defaultCountryCode()
+          +                    const protocol = root.apiCurrentProtocol
+          +                    const connected = ConnectionController.isConnected
+          +                    const fullTunnel = !IpSplitTunnelingController.isSplitTunnelingEnabled
+          +                        && !AppSplitTunnelingController.isSplitTunnelingEnabled
+          +                        && !ServersUiController.isDefaultServerDefaultContainerHasSplitTunneling
+                               var xhr = new XMLHttpRequest()
+                               request = xhr
+           
+          @@ -205,6 +225,16 @@ PageType {
+                                       latency = Math.max(
+                                           1, Date.now() - startedAt
+                                       )
+          +                            if (fullTunnel && connected && ConnectionController.isConnected
+          +                                    && serverId === ServersUiController.defaultServerId
+          +                                    && countryCode === ServerLatencyController.defaultCountryCode()
+          +                                    && protocol === root.apiCurrentProtocol
+          +                                    && countryCode !== "" && protocol !== ""
+          +                                    && !IpSplitTunnelingController.isSplitTunnelingEnabled
+          +                                    && !AppSplitTunnelingController.isSplitTunnelingEnabled
+          +                                    && !ServersUiController.isDefaultServerDefaultContainerHasSplitTunneling) {
+          +                                ApiCountryListModel.recordHttpsLatency(serverId, countryCode, protocol, latency)
+          +                            }
+                                   } else {
+                                       latency = -1
+                                   }
+          @@ -254,10 +284,9 @@ PageType {
+                           }
+           
+                           Timer {
+          -                    interval: 10000
+          +                    interval: Math.max(1, ServerLatencyController.httpsIntervalSeconds) * 1000
+                               repeat: true
+          -                    running: httpsLatencyV3.visible
+          -                             && httpsLatencyV3.attempted
+          +                    running: httpsLatencyV3.canProbe && httpsLatencyV3.autoEnabled
+           
+                               onTriggered: httpsLatencyV3.testLatency()
+                           }
+          @@ -310,12 +339,27 @@ PageType {
+                               id: httpsResetV44
+                               target: ConnectionController
+           
+          -                    function onIsConnectedChanged() {
+          +                    function onConnectionStateChanged() {
+          +                        if (!httpsLatencyV3.initialized) return
+                                   httpsLatencyV3.cancelTest()
+                                   httpsLatencyV3.latency = -1
+          +                        if (httpsLatencyV3.autoEnabled && httpsLatencyV3.canProbe)
+          +                            httpsLatencyV3.testLatency()
+                               }
+                           }
+           
+          +                Connections {
+          +                    target: ServersUiController
+          +                    function onDefaultServerIdChanged() {
+          +                        if (!httpsLatencyV3.initialized) return
+          +                        httpsLatencyV3.cancelTest()
+          +                        httpsLatencyV3.latency = -1
+          +                    }
+          +                }
+          +                Component.onCompleted: {
+          +                    initialized = true
+          +                    if (autoEnabled && canProbe) testLatency()
+          +                }
+                           Component.onDestruction: cancelTest()
+                       }
+           
+          @@ -375,6 +419,8 @@ PageType {
+                       }
+           
+                       ServerLatencyBadge {
+          +                visible: !ConnectionController.isConnected && root.apiCurrentProtocol !== "awg"
+          +                         && (testing || quality !== 0)
+                           latencyMs: ServerLatencyController.defaultServerLatencyMs
+                           quality: ServerLatencyController.defaultServerQuality
+                           testing: ServerLatencyController.isDefaultServerTesting
+          @@ -519,7 +565,10 @@ PageType {
+                   grabberTopMargin: 16
+                   expandedHeight: Qt.platform.os !== "ios" ? root.height * 0.9 : screen.height * 0.77
+           
+          -        onAboutToShow: ServerLatencyController.testAllServers()
+          +        onAboutToShow: {
+          +            if (!ConnectionController.isConnected && !ConnectionController.isConnectionInProgress)
+          +                ServerLatencyController.testAllServers()
+          +        }
+           
+                   Item {
+                       anchors.fill: parent
+          @@ -579,7 +628,8 @@ PageType {
+                               IconButtonType {
+                                   size: IconButtonType.Small
+                                   icon.source: "qrc:/images/controls/refresh-cw.svg"
+          -                        enabled: !ServerLatencyController.isTesting
+          +                        enabled: !ServerLatencyController.isTesting && !ConnectionController.isConnected
+          +                                 && !ConnectionController.isConnectionInProgress
+                                   Accessible.name: qsTr("Test server ping")
+           
+                                   onClicked: ServerLatencyController.testAllServers()
+          diff --git a/client/ui/qml/Pages2/PageSettingsApiAvailableCountries.qml b/client/ui/qml/Pages2/PageSettingsApiAvailableCountries.qml
+          index 7f3b720..e3b36c7 100644
+          --- a/client/ui/qml/Pages2/PageSettingsApiAvailableCountries.qml
+          +++ b/client/ui/qml/Pages2/PageSettingsApiAvailableCountries.qml
+          @@ -58,6 +58,7 @@ PageType {
+                                                       && root.isSubscriptionRenewalAvailable && !root.isInAppPurchase
+           
+               property int stickyRevision: 0
+          +    property int latencyRevision: 0
+               property real savedScroll: 0
+           
+               function activateCountry(countryCode, countryName) {
+          @@ -74,7 +75,7 @@ PageType {
+           
+               Component.onCompleted: {
+                   root.updateSubscriptionState()
+          -
+          +        ApiCountryListModel.latencyProtocol = SubscriptionUiController.currentProtocol(ServersUiController.processedServerId)
+                   ApiCountryListModel.applyDefaultState(true)
+               }
+           
+          @@ -92,7 +93,10 @@ PageType {
+                       })
+                   }
+           
+          +        function onLatencyHistoryChanged() { root.latencyRevision += 1 }
+          +
+                   function onLayoutRebuilt() {
+          +            root.latencyRevision += 1
+                       Qt.callLater(function() {
+                           menuContent.forceLayout()
+                           root.stickyRevision += 1
+          @@ -123,6 +127,7 @@ PageType {
+           
+                   function onProcessedServerIdChanged() {
+                       root.processedServer = proxyServersModel.get(0)
+          +            ApiCountryListModel.latencyProtocol = SubscriptionUiController.currentProtocol(ServersUiController.processedServerId)
+                       root.updateSubscriptionState()
+                   }
+               }
+          @@ -159,6 +164,13 @@ PageType {
+                   }
+               }
+           
+          +    Timer {
+          +        interval: 60000
+          +        repeat: true
+          +        running: root.visible
+          +        onTriggered: root.latencyRevision += 1
+          +    }
+          +
+               ListViewType {
+                   id: menuContent
+           
+          @@ -225,6 +237,20 @@ PageType {
+                           countryFlagCode: rowItem.countryImageCode
+                           highlighted: rowItem.isCurrent
+                           favorite: rowItem.isFavorite
+          +                readonly property int lastHttpsMs: {
+          +                    root.latencyRevision
+          +                    return ApiCountryListModel.httpsLatency(rowItem.countryCode)
+          +                }
+          +                readonly property string lastHttpsAge: {
+          +                    root.latencyRevision
+          +                    return ApiCountryListModel.httpsLatencyAge(rowItem.countryCode)
+          +                }
+          +                subtitle: lastHttpsMs >= 0 ? "HTTPS · " + lastHttpsAge : qsTr("Not measured")
+          +                Text {
+          +                    text: countryItem.lastHttpsMs >= 0 ? countryItem.lastHttpsMs + " ms" : "—"
+          +                    color: countryItem.lastHttpsMs < 0 ? "#999999" : countryItem.lastHttpsMs < 150 ? "#4CAF50" : countryItem.lastHttpsMs < 250 ? "#FFC107" : countryItem.lastHttpsMs < 350 ? "#FF9800" : "#F44336"
+          +                    font.pixelSize: 13
+          +                }
+           
+                           onClicked: root.activateCountry(rowItem.countryCode, rowItem.sourceCountryName)
+                           onFavoriteToggled: ApiCountryListModel.toggleFavorite(rowItem.countryCode)
+          @@ -352,6 +378,7 @@ PageType {
+                   id: sortDrawer
+           
+                   listModel: ApiCountryListModel
+          +        allowHttpsSort: true
+               }
+           
+               SnackbarType {
+          diff --git a/client/ui/qml/Pages2/PageSettingsApplication.qml b/client/ui/qml/Pages2/PageSettingsApplication.qml
+          index 20e42b2..6c371f8 100644
+          --- a/client/ui/qml/Pages2/PageSettingsApplication.qml
+          +++ b/client/ui/qml/Pages2/PageSettingsApplication.qml
+          @@ -43,6 +43,32 @@ PageType {
+           
+                           spacing: 0
+           
+          +                RowLayout {
+          +                    Layout.fillWidth: true
+          +                    Layout.topMargin: 12
+          +                    Layout.bottomMargin: 12
+          +                    Label {
+          +                        Layout.fillWidth: true
+          +                        text: qsTr("HTTPS: auto-refresh")
+          +                        color: AmneziaStyle.color.textTertiary
+          +                        wrapMode: Text.WordWrap
+          +                    }
+          +                    ComboBox {
+          +                        id: pingInterval
+          +                        textRole: "label"
+          +                        valueRole: "seconds"
+          +                        model: [
+          +                            {label: qsTr("Manual"), seconds: 0},
+          +                            {label: "3 s", seconds: 3}, {label: "5 s", seconds: 5},
+          +                            {label: "10 s", seconds: 10}, {label: "15 s", seconds: 15},
+          +                            {label: "30 s", seconds: 30}, {label: "1 min", seconds: 60},
+          +                            {label: "2 min", seconds: 120}, {label: "5 min", seconds: 300}
+          +                        ]
+          +                        currentIndex: indexOfValue(ServerLatencyController.httpsIntervalSeconds)
+          +                        onActivated: ServerLatencyController.httpsIntervalSeconds = currentValue
+          +                    }
+          +                }
+          +
+                           ListItemType {
+                               id: switcherAllowScreenshotsRow
+           
+          PING_V46_PATCH
+          if git apply --reverse --check "$RUNNER_TEMP/ping-v46.patch" >/dev/null 2>&1; then
+            echo "V46 already applied"
+            exit 0
+          fi
+          git apply --check "$RUNNER_TEMP/ping-v46.patch"
+          git apply "$RUNNER_TEMP/ping-v46.patch"
+          git diff --check
+          python3 -c 'import xml.etree.ElementTree as E; E.parse("client/translations/amneziavpn_ru_RU.ts")'
+          git diff --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
+          git commit -m "Add V4.6 HTTPS interval and measured location history"
+          git push origin HEAD:dev
