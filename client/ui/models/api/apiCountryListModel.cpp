@@ -3,6 +3,8 @@
 #include <algorithm>
 
 #include <QCollator>
+#include <QSettings>
+#include <QDateTime>
 #include <QLocale>
 
 #include "apiCountryModel.h"
@@ -264,7 +266,8 @@ int ApiCountryListModel::sortMode() const
 
 void ApiCountryListModel::setSortMode(int mode)
 {
-    const int normalized = mode == Alphabetical ? Alphabetical : ByRegion;
+    const int normalized = mode == Alphabetical ? Alphabetical :
+        (mode == ByHttpsLatency && m_useCaseSet == UseCaseSet::Connection ? ByHttpsLatency : ByRegion);
     if (m_sortMode == normalized) {
         return;
     }
@@ -1039,9 +1042,21 @@ void ApiCountryListModel::rebuild()
     }
 
     const QCollator collator = displayCollator();
-    auto byLevelThenName = [this, &collator](const Candidate &left, const Candidate &right) {
+    QHash<QString, int> latencySnapshot;
+    if (m_sortMode == ByHttpsLatency) {
+        for (const auto &location : m_locations)
+            latencySnapshot.insert(location.countryCode, httpsLatency(location.countryCode));
+    }
+    auto byLevelThenName = [this, &collator, &latencySnapshot](const Candidate &left, const Candidate &right) {
         if (left.level != right.level) {
             return left.level < right.level;
+        }
+        if (m_sortMode == ByHttpsLatency) {
+            const int a = latencySnapshot.value(m_locations.at(left.locationIndex).countryCode, -1);
+            const int b = latencySnapshot.value(m_locations.at(right.locationIndex).countryCode, -1);
+            const int av = a < 0 ? 999999 : a;
+            const int bv = b < 0 ? 999999 : b;
+            if (av != bv) return av < bv;
         }
         return collator.compare(m_locations.at(left.locationIndex).displayName,
                                 m_locations.at(right.locationIndex).displayName) < 0;
@@ -1163,4 +1178,51 @@ QVector<ApiCountryListModel::Row> ApiCountryListModel::buildRows() const
     }
 
     return rows;
+}
+
+namespace {
+QString pingHistoryKey(const QString &serverId, const QString &countryCode, const QString &protocol)
+{
+    return QStringLiteral("PingV46/History/") + QString::fromLatin1(serverId.toUtf8().toHex())
+        + '/' + QString::fromLatin1(protocol.toUtf8().toHex()) + '/' + QString::fromLatin1(countryCode.toUtf8().toHex());
+}
+}
+
+void ApiCountryListModel::setLatencyProtocol(const QString &protocol)
+{
+    if (m_latencyProtocol == protocol) return;
+    m_latencyProtocol = protocol;
+    emit latencyHistoryChanged();
+    if (m_sortMode == ByHttpsLatency) rebuild();
+}
+
+void ApiCountryListModel::recordHttpsLatency(const QString &serverId, const QString &countryCode,
+                                           const QString &protocol, int milliseconds)
+{
+    if (serverId.isEmpty() || countryCode.isEmpty() || protocol.isEmpty() || milliseconds <= 0 || milliseconds > 8000) return;
+    const auto key = pingHistoryKey(serverId, countryCode, protocol);
+    QSettings settings;
+    settings.setValue(key + QStringLiteral("/ms"), milliseconds);
+    settings.setValue(key + QStringLiteral("/time"), QDateTime::currentMSecsSinceEpoch());
+    if (m_source && m_source->serverId() == serverId && m_latencyProtocol == protocol) {
+        emit latencyHistoryChanged();
+        if (m_sortMode == ByHttpsLatency) rebuild();
+    }
+}
+
+int ApiCountryListModel::httpsLatency(const QString &countryCode) const
+{
+    if (!m_source || m_source->serverId().isEmpty() || m_latencyProtocol.isEmpty()) return -1;
+    const auto key = pingHistoryKey(m_source->serverId(), countryCode, m_latencyProtocol);
+    QSettings settings;
+    const auto age = QDateTime::currentMSecsSinceEpoch() - settings.value(key + QStringLiteral("/time"), 0).toLongLong();
+    if (age < 0 || age > 86400000) return -1;
+    return settings.value(key + QStringLiteral("/ms"), -1).toInt();
+}
+
+QString ApiCountryListModel::httpsLatencyAge(const QString &countryCode) const
+{
+    if (httpsLatency(countryCode) < 0) return {};
+    const auto key = pingHistoryKey(m_source->serverId(), countryCode, m_latencyProtocol);
+    return QDateTime::fromMSecsSinceEpoch(QSettings().value(key + QStringLiteral("/time")).toLongLong()).toString(QStringLiteral("dd.MM HH:mm"));
 }

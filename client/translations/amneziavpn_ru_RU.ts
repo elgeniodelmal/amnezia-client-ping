@@ -3503,6 +3503,10 @@ Create one from the current settings.</source>
 <context>
     <name>PageSettingsApiAvailableCountries</name>
     <message>
+        <source>Not measured</source>
+        <translation>Не измерено</translation>
+    </message>
+    <message>
         <location filename="../ui/qml/Pages2/PageSettingsApiAvailableCountries.qml" line="253"/>
         <source>Subscription expired</source>
         <translation>Подписка закончилась</translation>
@@ -4127,6 +4131,14 @@ Create one from the current settings.</source>
 </context>
 <context>
     <name>PageSettingsApplication</name>
+    <message>
+        <source>HTTPS: auto-refresh</source>
+        <translation>HTTPS: автообновление</translation>
+    </message>
+    <message>
+        <source>Manual</source>
+        <translation>Вручную</translation>
+    </message>
     <message>
         <location filename="../ui/qml/Pages2/PageSettingsApplication.qml" line="35"/>
         <source>Application</source>
@@ -7307,6 +7319,10 @@ FileZilla или другие SFTP-клиенты, а также смонтир�
 </context>
 <context>
     <name>SortCountriesDrawer</name>
+    <message>
+        <source>By last HTTPS delay</source>
+        <translation>По последней задержке HTTPS</translation>
+    </message>
     <message>
         <location filename="../ui/qml/Components/SortCountriesDrawer.qml" line="30"/>
         <source>Filters</source>

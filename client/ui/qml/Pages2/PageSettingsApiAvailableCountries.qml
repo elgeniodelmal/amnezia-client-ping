@@ -58,6 +58,7 @@ PageType {
                                             && root.isSubscriptionRenewalAvailable && !root.isInAppPurchase
 
     property int stickyRevision: 0
+    property int latencyRevision: 0
     property real savedScroll: 0
 
     function activateCountry(countryCode, countryName) {
@@ -74,7 +75,7 @@ PageType {
 
     Component.onCompleted: {
         root.updateSubscriptionState()
-
+        ApiCountryListModel.latencyProtocol = SubscriptionUiController.currentProtocol(ServersUiController.processedServerId)
         ApiCountryListModel.applyDefaultState(true)
     }
 
@@ -92,7 +93,10 @@ PageType {
             })
         }
 
+        function onLatencyHistoryChanged() { root.latencyRevision += 1 }
+
         function onLayoutRebuilt() {
+            root.latencyRevision += 1
             Qt.callLater(function() {
                 menuContent.forceLayout()
                 root.stickyRevision += 1
@@ -123,6 +127,7 @@ PageType {
 
         function onProcessedServerIdChanged() {
             root.processedServer = proxyServersModel.get(0)
+            ApiCountryListModel.latencyProtocol = SubscriptionUiController.currentProtocol(ServersUiController.processedServerId)
             root.updateSubscriptionState()
         }
     }
@@ -157,6 +162,13 @@ PageType {
         Component.onCompleted: {
             root.processedServer = proxyServersModel.get(0)
         }
+    }
+
+    Timer {
+        interval: 60000
+        repeat: true
+        running: root.visible
+        onTriggered: root.latencyRevision += 1
     }
 
     ListViewType {
@@ -225,6 +237,20 @@ PageType {
                 countryFlagCode: rowItem.countryImageCode
                 highlighted: rowItem.isCurrent
                 favorite: rowItem.isFavorite
+                readonly property int lastHttpsMs: {
+                    root.latencyRevision
+                    return ApiCountryListModel.httpsLatency(rowItem.countryCode)
+                }
+                readonly property string lastHttpsAge: {
+                    root.latencyRevision
+                    return ApiCountryListModel.httpsLatencyAge(rowItem.countryCode)
+                }
+                subtitle: lastHttpsMs >= 0 ? "HTTPS · " + lastHttpsAge : qsTr("Not measured")
+                Text {
+                    text: countryItem.lastHttpsMs >= 0 ? countryItem.lastHttpsMs + " ms" : "—"
+                    color: countryItem.lastHttpsMs < 0 ? "#999999" : countryItem.lastHttpsMs < 150 ? "#4CAF50" : countryItem.lastHttpsMs < 250 ? "#FFC107" : countryItem.lastHttpsMs < 350 ? "#FF9800" : "#F44336"
+                    font.pixelSize: 13
+                }
 
                 onClicked: root.activateCountry(rowItem.countryCode, rowItem.sourceCountryName)
                 onFavoriteToggled: ApiCountryListModel.toggleFavorite(rowItem.countryCode)
@@ -352,6 +378,7 @@ PageType {
         id: sortDrawer
 
         listModel: ApiCountryListModel
+        allowHttpsSort: true
     }
 
     SnackbarType {

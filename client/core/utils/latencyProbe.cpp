@@ -221,7 +221,7 @@ void LatencyProbe::startWithAddress(const QHostAddress &address)
             << "Port:" << m_endpoint.port
             << "TCP:" << m_endpoint.isTcpTransport;
     const bool canUseIcmp = address.protocol() == QAbstractSocket::IPv4Protocol;
-    const bool canUseTcp = m_endpoint.port != 0;
+    const bool canUseTcp = m_endpoint.isTcpTransport && m_endpoint.port != 0;
 
     if (canUseTcp && (m_endpoint.isTcpTransport || !canUseIcmp)) {
         startSampling(Method::Tcp);
@@ -364,7 +364,7 @@ void LatencyProbe::completeSample(int phase, std::optional<int> replyTimeMs)
         return;
     }
 
-    if (m_method == Method::Icmp && m_replyTimesMs.isEmpty() && m_endpoint.port != 0) {
+    if (m_method == Method::Icmp && m_replyTimesMs.isEmpty() && m_endpoint.isTcpTransport && m_endpoint.port != 0) {
         startSampling(Method::Tcp);
         return;
     }
@@ -380,7 +380,7 @@ void LatencyProbe::onIcmpUnavailable(int phase)
     if (phase != m_phase) {
         return;
     }
-    if (m_endpoint.port != 0) {
+    if (m_endpoint.isTcpTransport && m_endpoint.port != 0) {
         startSampling(Method::Tcp);
     } else {
         finish(LatencyResult { });

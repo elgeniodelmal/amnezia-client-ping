@@ -12,6 +12,7 @@ class ServerLatencyUiController : public QObject
 {
     Q_OBJECT
 
+    Q_PROPERTY(int httpsIntervalSeconds READ httpsIntervalSeconds WRITE setHttpsIntervalSeconds NOTIFY httpsIntervalSecondsChanged)
     Q_PROPERTY(bool isTesting READ isTesting NOTIFY testingChanged)
     Q_PROPERTY(int defaultServerLatencyMs READ defaultServerLatencyMs NOTIFY defaultServerLatencyChanged)
     Q_PROPERTY(int defaultServerQuality READ defaultServerQuality NOTIFY defaultServerLatencyChanged)
@@ -19,6 +20,9 @@ class ServerLatencyUiController : public QObject
 
 public:
     Q_INVOKABLE int handshakeRttMs() const;
+    Q_INVOKABLE QString defaultCountryCode() const;
+    int httpsIntervalSeconds() const;
+    void setHttpsIntervalSeconds(int seconds);
     explicit ServerLatencyUiController(ServerLatencyController *latencyController, ServersController *serversController,
                                        ServersModel *serversModel, QObject *parent = nullptr);
 
@@ -35,6 +39,7 @@ public slots:
     void onDefaultServerChanged();
 
 signals:
+    void httpsIntervalSecondsChanged();
     void testingChanged();
     void defaultServerLatencyChanged();
 

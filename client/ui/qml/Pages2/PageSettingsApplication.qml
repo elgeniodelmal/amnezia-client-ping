@@ -43,6 +43,32 @@ PageType {
 
                 spacing: 0
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 12
+                    Layout.bottomMargin: 12
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("HTTPS: auto-refresh")
+                        color: AmneziaStyle.color.textTertiary
+                        wrapMode: Text.WordWrap
+                    }
+                    ComboBox {
+                        id: pingInterval
+                        textRole: "label"
+                        valueRole: "seconds"
+                        model: [
+                            {label: qsTr("Manual"), seconds: 0},
+                            {label: "3 s", seconds: 3}, {label: "5 s", seconds: 5},
+                            {label: "10 s", seconds: 10}, {label: "15 s", seconds: 15},
+                            {label: "30 s", seconds: 30}, {label: "1 min", seconds: 60},
+                            {label: "2 min", seconds: 120}, {label: "5 min", seconds: 300}
+                        ]
+                        currentIndex: indexOfValue(ServerLatencyController.httpsIntervalSeconds)
+                        onActivated: ServerLatencyController.httpsIntervalSeconds = currentValue
+                    }
+                }
+
                 ListItemType {
                     id: switcherAllowScreenshotsRow
 

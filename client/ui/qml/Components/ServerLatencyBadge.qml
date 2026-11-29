@@ -23,6 +23,7 @@ RowLayout {
     CaptionTextType {
         visible: !root.testing
         text: root.latencyMs >= 0 ? qsTr("%1 ms").arg(root.latencyMs) : qsTr("No reply")
+        color: root.latencyMs < 0 ? "#999999" : root.latencyMs < 150 ? "#4CAF50" : root.latencyMs < 250 ? "#FFC107" : root.latencyMs < 350 ? "#FF9800" : "#F44336"
         wrapMode: Text.NoWrap
     }
 }

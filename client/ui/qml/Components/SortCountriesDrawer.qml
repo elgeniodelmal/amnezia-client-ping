@@ -9,6 +9,7 @@ SheetType {
     id: root
 
     property var listModel: null
+    property bool allowHttpsSort: false
 
     expandedHeight: content.implicitHeight + 24 + PageController.safeAreaBottomMargin
 
@@ -59,6 +60,20 @@ SheetType {
 
             onClicked: {
                 root.listModel.sortMode = 1
+                root.close()
+            }
+        }
+
+        RadioItemType {
+            visible: root.allowHttpsSort
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.preferredHeight: 80
+            text: qsTr("By last HTTPS delay")
+            checked: root.listModel !== null && root.listModel.sortMode === 2
+            onClicked: {
+                root.listModel.sortMode = 2
                 root.close()
             }
         }

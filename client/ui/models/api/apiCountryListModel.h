@@ -35,7 +35,8 @@ public:
 
     enum SortMode {
         ByRegion = 0,
-        Alphabetical = 1
+        Alphabetical = 1,
+        ByHttpsLatency = 2
     };
     Q_ENUM(SortMode)
 
@@ -50,6 +51,7 @@ public:
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
 
+    Q_PROPERTY(QString latencyProtocol READ latencyProtocol WRITE setLatencyProtocol NOTIFY latencyHistoryChanged)
     Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
     Q_PROPERTY(int sortMode READ sortMode WRITE setSortMode NOTIFY sortModeChanged)
     Q_PROPERTY(bool isSearchActive READ isSearchActive NOTIFY searchTextChanged)
@@ -61,6 +63,12 @@ public:
     Q_PROPERTY(QVariantList useCases READ useCases NOTIFY useCasesChanged)
     Q_PROPERTY(int favoritesLimit READ favoritesLimit CONSTANT)
 
+    QString latencyProtocol() const { return m_latencyProtocol; }
+    void setLatencyProtocol(const QString &protocol);
+    Q_INVOKABLE void recordHttpsLatency(const QString &serverId, const QString &countryCode,
+                                        const QString &protocol, int milliseconds);
+    Q_INVOKABLE int httpsLatency(const QString &countryCode) const;
+    Q_INVOKABLE QString httpsLatencyAge(const QString &countryCode) const;
     QString searchText() const;
     void setSearchText(const QString &text);
 
@@ -106,6 +114,7 @@ public slots:
     Q_INVOKABLE int rowForSectionHeader(const QString &sectionKey) const;
 
 signals:
+    void latencyHistoryChanged();
     void searchTextChanged();
     void sortModeChanged();
     void groupingChanged();
@@ -124,6 +133,7 @@ protected:
     QHash<int, QByteArray> roleNames() const override;
 
 private:
+    QString m_latencyProtocol;
     struct SearchIndex
     {
         QStringList exact;

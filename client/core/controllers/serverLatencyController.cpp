@@ -31,10 +31,7 @@ ServerLatencyController::ServerLatencyController(ServersController *serversContr
 
 void ServerLatencyController::testAllServers()
 {
-    if (m_connectionController->isConnected()) {
-        testDefaultServer();
-        return;
-    }
+    if (m_connectionController->isConnected()) return;
 
     for (const ServerDescription &server :
          m_serversController->buildServerDescriptions(m_settingsController->isAmneziaDnsEnabled())) {
@@ -44,6 +41,7 @@ void ServerLatencyController::testAllServers()
 
 void ServerLatencyController::testDefaultServer()
 {
+    if (m_connectionController->isConnected()) return;
     const QString defaultServerId = m_serversController->getDefaultServerId();
     for (const ServerDescription &server :
          m_serversController->buildServerDescriptions(m_settingsController->isAmneziaDnsEnabled())) {

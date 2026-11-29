@@ -1,6 +1,7 @@
 #include "serverLatencyUiController.h"
 
 #include <QQmlEngine>
+#include <QSettings>
 
 #include "core/controllers/serversController.h"
 #include "ui/models/serversModel.h"
@@ -78,4 +79,36 @@ LatencyResult ServerLatencyUiController::defaultServerResult() const
 int ServerLatencyUiController::handshakeRttMs() const
 {
     return m_latencyController->handshakeRttMs();
+}
+
+namespace {
+bool validHttpsInterval(int seconds)
+{
+    switch (seconds) {
+    case 0: case 3: case 5: case 10: case 15: case 30: case 60: case 120: case 300: return true;
+    default: return false;
+    }
+}
+}
+
+int ServerLatencyUiController::httpsIntervalSeconds() const
+{
+    const int seconds = QSettings().value(QStringLiteral("PingV46/HttpsIntervalSeconds"), 10).toInt();
+    return validHttpsInterval(seconds) ? seconds : 10;
+}
+
+void ServerLatencyUiController::setHttpsIntervalSeconds(int seconds)
+{
+    if (!validHttpsInterval(seconds) || seconds == httpsIntervalSeconds()) return;
+    QSettings().setValue(QStringLiteral("PingV46/HttpsIntervalSeconds"), seconds);
+    emit httpsIntervalSecondsChanged();
+}
+
+QString ServerLatencyUiController::defaultCountryCode() const
+{
+    const auto descriptions = m_serversController->buildServerDescriptions(false);
+    for (const auto &server : descriptions) {
+        if (server.serverId == m_serversController->getDefaultServerId()) return server.apiServerCountryCode;
+    }
+    return {};
 }

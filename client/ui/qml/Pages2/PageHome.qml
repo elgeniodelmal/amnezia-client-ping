@@ -171,6 +171,19 @@ PageType {
                 property bool attempted: false
                 property var request: null
                 property double startedAt: 0
+                property bool initialized: false
+                property bool autoEnabled: ServerLatencyController.httpsIntervalSeconds > 0
+                readonly property bool canProbe: root.visible && visible
+                    && Qt.application.state === Qt.ApplicationActive
+                    && !ConnectionController.isConnectionInProgress
+                onCanProbeChanged: {
+                    if (!initialized) return
+                    if (!canProbe) cancelTest()
+                    else if (autoEnabled) testLatency()
+                }
+                onAutoEnabledChanged: {
+                    if (initialized && autoEnabled && canProbe) testLatency()
+                }
 
                 function cancelTest() {
                     var oldRequest = request
@@ -183,12 +196,19 @@ PageType {
                 }
 
                 function testLatency() {
-                    if (testing)
+                    if (!initialized || testing || !canProbe)
                         return
 
                     testing = true
                     attempted = true
 
+                    const serverId = ServersUiController.defaultServerId
+                    const countryCode = ServerLatencyController.defaultCountryCode()
+                    const protocol = root.apiCurrentProtocol
+                    const connected = ConnectionController.isConnected
+                    const fullTunnel = !IpSplitTunnelingController.isSplitTunnelingEnabled
+                        && !AppSplitTunnelingController.isSplitTunnelingEnabled
+                        && !ServersUiController.isDefaultServerDefaultContainerHasSplitTunneling
                     var xhr = new XMLHttpRequest()
                     request = xhr
 
@@ -205,6 +225,16 @@ PageType {
                             latency = Math.max(
                                 1, Date.now() - startedAt
                             )
+                            if (fullTunnel && connected && ConnectionController.isConnected
+                                    && serverId === ServersUiController.defaultServerId
+                                    && countryCode === ServerLatencyController.defaultCountryCode()
+                                    && protocol === root.apiCurrentProtocol
+                                    && countryCode !== "" && protocol !== ""
+                                    && !IpSplitTunnelingController.isSplitTunnelingEnabled
+                                    && !AppSplitTunnelingController.isSplitTunnelingEnabled
+                                    && !ServersUiController.isDefaultServerDefaultContainerHasSplitTunneling) {
+                                ApiCountryListModel.recordHttpsLatency(serverId, countryCode, protocol, latency)
+                            }
                         } else {
                             latency = -1
                         }
@@ -254,10 +284,9 @@ PageType {
                 }
 
                 Timer {
-                    interval: 10000
+                    interval: Math.max(1, ServerLatencyController.httpsIntervalSeconds) * 1000
                     repeat: true
-                    running: httpsLatencyV3.visible
-                             && httpsLatencyV3.attempted
+                    running: httpsLatencyV3.canProbe && httpsLatencyV3.autoEnabled
 
                     onTriggered: httpsLatencyV3.testLatency()
                 }
@@ -310,12 +339,27 @@ PageType {
                     id: httpsResetV44
                     target: ConnectionController
 
-                    function onIsConnectedChanged() {
+                    function onConnectionStateChanged() {
+                        if (!httpsLatencyV3.initialized) return
+                        httpsLatencyV3.cancelTest()
+                        httpsLatencyV3.latency = -1
+                        if (httpsLatencyV3.autoEnabled && httpsLatencyV3.canProbe)
+                            httpsLatencyV3.testLatency()
+                    }
+                }
+
+                Connections {
+                    target: ServersUiController
+                    function onDefaultServerIdChanged() {
+                        if (!httpsLatencyV3.initialized) return
                         httpsLatencyV3.cancelTest()
                         httpsLatencyV3.latency = -1
                     }
                 }
-
+                Component.onCompleted: {
+                    initialized = true
+                    if (autoEnabled && canProbe) testLatency()
+                }
                 Component.onDestruction: cancelTest()
             }
 
@@ -375,6 +419,8 @@ PageType {
             }
 
             ServerLatencyBadge {
+                visible: !ConnectionController.isConnected && root.apiCurrentProtocol !== "awg"
+                         && (testing || quality !== 0)
                 latencyMs: ServerLatencyController.defaultServerLatencyMs
                 quality: ServerLatencyController.defaultServerQuality
                 testing: ServerLatencyController.isDefaultServerTesting
@@ -519,7 +565,10 @@ PageType {
         grabberTopMargin: 16
         expandedHeight: Qt.platform.os !== "ios" ? root.height * 0.9 : screen.height * 0.77
 
-        onAboutToShow: ServerLatencyController.testAllServers()
+        onAboutToShow: {
+            if (!ConnectionController.isConnected && !ConnectionController.isConnectionInProgress)
+                ServerLatencyController.testAllServers()
+        }
 
         Item {
             anchors.fill: parent
@@ -579,7 +628,8 @@ PageType {
                     IconButtonType {
                         size: IconButtonType.Small
                         icon.source: "qrc:/images/controls/refresh-cw.svg"
-                        enabled: !ServerLatencyController.isTesting
+                        enabled: !ServerLatencyController.isTesting && !ConnectionController.isConnected
+                                 && !ConnectionController.isConnectionInProgress
                         Accessible.name: qsTr("Test server ping")
 
                         onClicked: ServerLatencyController.testAllServers()
