@@ -1,0 +1,230 @@
+
+name: Apply Ping V4.5 Autonomous RTT
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - name: Enable independent handshake telemetry
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          from pathlib import Path
+
+          p = Path(
+              "client/android/utils/src/main/kotlin/Log.kt"
+          )
+          s = p.read_text()
+
+          if "savePingV45" not in s:
+
+              def replace(old, new):
+                  global s
+                  assert s.count(old) == 1, old
+                  s = s.replace(old, new, 1)
+
+              replace(
+                  """                if (isAwgProcess) {
+                              if (value) startAwgLogcatReader() else stopAwgLogcatReader()
+                          }""",
+                  """                if (isAwgProcess) {
+                              startAwgLogcatReader()
+                          }"""
+              )
+
+              replace(
+                  "        saveLogs = Prefs.load(PREFS_SAVE_LOGS_KEY)",
+                  """        saveLogs = Prefs.load(PREFS_SAVE_LOGS_KEY)
+                  if (isAwgProcess) {
+                      startAwgLogcatReader()
+                  }"""
+              )
+
+              replace(
+                  '                        if (!stopped) saveLogMsg("$it\\n")',
+                  '''                        if (!stopped) {
+                                      savePingV45(it)
+                                      if (saveLogs) saveLogMsg("$it\\n")
+                                  }'''
+              )
+
+              anchor = "    private fun startAwgLogcatReader() {"
+
+              block = r'''
+              private fun savePingV45(line: String) {
+                  if (!line.contains("Sending handshake initiation") &&
+                      !line.contains("Received handshake response")) {
+                      return
+                  }
+
+                  try {
+                      if (!logDir.exists() && !logDir.mkdirs()) {
+                          return
+                      }
+
+                      val file = File(logDir, "ping-v45.log")
+
+                      if (file.length() > 32768) {
+                          file.writeText("")
+                      }
+
+                      file.appendText("$line\n")
+                  } catch (e: IOException) {
+                      NativeLog.w(TAG, "Ping telemetry write failed")
+                  }
+              }
+
+          '''
+
+              replace(anchor, block + anchor)
+
+              p.write_text(s)
+
+          print("Independent RTT telemetry ready")
+          PY
+
+      - name: Read dedicated telemetry
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          from pathlib import Path
+
+          p = Path(
+              "client/core/controllers/serverLatencyController.cpp"
+          )
+          s = p.read_text()
+
+          if "ping-v45.log" not in s:
+              anchor = "#include <QDateTime>"
+              assert s.count(anchor) == 1
+
+              s = s.replace(
+                  anchor,
+                  anchor + "\n#include <QFile>\n#include <QFileInfo>\n#include <QDir>",
+                  1
+              )
+
+              old = """    const QString log = LogsController::readTail(
+                  LogsController::Stream::Tunnel,
+                  nullptr,
+                  128 * 1024
+              );"""
+
+              new = """    QString log;
+              const QStringList paths =
+                  LogsController::files(LogsController::Stream::Tunnel);
+
+              if (!paths.isEmpty()) {
+                  const QDir dir = QFileInfo(paths.last()).absoluteDir();
+                  QFile file(dir.filePath(QStringLiteral("ping-v45.log")));
+
+                  if (file.open(QIODevice::ReadOnly)) {
+                      log = QString::fromUtf8(file.read(65536));
+                  }
+              }"""
+
+              assert s.count(old) == 1
+              s = s.replace(old, new, 1)
+
+              p.write_text(s)
+
+          print("Dedicated telemetry reader ready")
+          PY
+
+      - name: Update home screen
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          from pathlib import Path
+
+          p = Path("client/ui/qml/Pages2/PageHome.qml")
+          s = p.read_text()
+
+          s = s.replace(
+              "[PingV44] Handshake RTT:",
+              "[PingV45] Handshake RTT:"
+          )
+
+          s = s.replace(
+              '"Handshake RTT: " + handshakeV44.rtt + " мс"',
+              '"AWG RTT: " + handshakeV44.rtt + " мс"'
+          )
+
+          s = s.replace(
+              '"Handshake RTT: —"',
+              '"AWG RTT: ожидание"'
+          )
+
+          old = """            ServerLatencyBadge {
+                  latencyMs: ServerLatencyController.defaultServerLatencyMs"""
+
+          new = """            ServerLatencyBadge {
+                  visible: !ConnectionController.isConnected
+                           || handshakeV44.rtt < 0
+                  latencyMs: ServerLatencyController.defaultServerLatencyMs"""
+
+          if old in s:
+              s = s.replace(old, new, 1)
+
+          p.write_text(s)
+
+          print("Home screen updated")
+          PY
+
+      - name: Verify patch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git diff --check
+          git diff --stat
+
+          grep -n "savePingV45" \
+            client/android/utils/src/main/kotlin/Log.kt
+
+          grep -n "ping-v45.log" \
+            client/core/controllers/serverLatencyController.cpp
+
+          grep -n "PingV45" \
+            client/ui/qml/Pages2/PageHome.qml
+
+      - name: Commit V4.5
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add \
+            client/android/utils/src/main/kotlin/Log.kt \
+            client/core/controllers/serverLatencyController.cpp \
+            client/ui/qml/Pages2/PageHome.qml
+
+          if git diff --cached --quiet; then
+            echo "Already patched"
+            exit 0
+          fi
+
+          git commit -m "Add V4.5 independent handshake telemetry"
+          git push origin HEAD:dev
