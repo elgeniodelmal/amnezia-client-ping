@@ -1,6 +1,10 @@
 #include "serverLatencyController.h"
 
 #include <QJsonDocument>
+#include <QDateTime>
+#include <QTimeZone>
+#include <QRegularExpression>
+#include "core/controllers/logsController.h"
 #include <QDebug>
 
 
@@ -128,4 +132,75 @@ std::optional<LatencyEndpoint> ServerLatencyController::endpointFor(const Server
             : ProtocolUtils::transportProtoFromString(transportProto);
 
     return LatencyEndpoint { server.hostName, port.toUShort(), transport == TransportProto::Tcp };
+}
+
+
+int ServerLatencyController::handshakeRttMs() const
+{
+#ifdef Q_OS_ANDROID
+    if (!m_connectionController->isConnected())
+        return -1;
+
+    const QString log = LogsController::readTail(
+        LogsController::Stream::Tunnel,
+        nullptr,
+        128 * 1024
+    );
+
+    static const QRegularExpression pattern(
+        QStringLiteral(
+            R"((\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+\+0000\s+(\d+)\s+\d+\s+\w\s+AmneziaWG/([^:]+):\s+peer\(([^)]+)\)\s+-\s+(Sending handshake initiation|Received handshake response))"
+        )
+    );
+
+    QHash<QString, QDateTime> pending;
+    int latest = -1;
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const int year = now.date().year();
+
+    auto matches = pattern.globalMatch(log);
+
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+
+        QDateTime stamp = QDateTime::fromString(
+            QString::number(year) + "-" + match.captured(1),
+            QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")
+        );
+
+        stamp.setTimeZone(QTimeZone::utc());
+
+        if (!stamp.isValid())
+            continue;
+
+        if (stamp > now.addSecs(60))
+            stamp = stamp.addYears(-1);
+
+        const QString key =
+            match.captured(2) + "/" +
+            match.captured(3) + "/" +
+            match.captured(4);
+
+        if (match.captured(5).startsWith("Sending")) {
+            pending.insert(key, stamp);
+            continue;
+        }
+
+        if (!pending.contains(key))
+            continue;
+
+        const qint64 ms = pending.take(key).msecsTo(stamp);
+        const qint64 age = stamp.msecsTo(now);
+
+        if (ms > 0 && ms < 5000 &&
+            age >= 0 && age < 180000) {
+            latest = static_cast<int>(ms);
+        }
+    }
+
+    return latest;
+#else
+    return -1;
+#endif
 }

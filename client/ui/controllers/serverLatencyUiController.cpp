@@ -74,3 +74,8 @@ LatencyResult ServerLatencyUiController::defaultServerResult() const
 {
     return m_latencyController->result(m_serversController->getDefaultServerId()).value_or(LatencyResult { });
 }
+
+int ServerLatencyUiController::handshakeRttMs() const
+{
+    return m_latencyController->handshakeRttMs();
+}

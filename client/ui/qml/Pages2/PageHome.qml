@@ -305,7 +305,73 @@ PageType {
                     onClicked: httpsLatencyV3.testLatency()
                 }
 
+
+                Connections {
+                    id: httpsResetV44
+                    target: ConnectionController
+
+                    function onIsConnectedChanged() {
+                        httpsLatencyV3.cancelTest()
+                        httpsLatencyV3.latency = -1
+                    }
+                }
+
                 Component.onDestruction: cancelTest()
+            }
+
+
+            Item {
+                id: handshakeV44
+
+                Layout.fillWidth: true
+                Layout.preferredHeight: 30
+
+                visible: ConnectionController.isConnected
+
+                property int rtt: -1
+                property int lastLogged: -2
+
+                function refresh() {
+                    if (!visible) {
+                        rtt = -1
+                        lastLogged = -2
+                        return
+                    }
+
+                    rtt = ServerLatencyController.handshakeRttMs()
+
+                    if (rtt !== lastLogged) {
+                        console.log("[PingV44] Handshake RTT:", rtt)
+                        lastLogged = rtt
+                    }
+                }
+
+                onVisibleChanged: refresh()
+
+                Timer {
+                    interval: 2000
+                    repeat: true
+                    running: handshakeV44.visible
+                    onTriggered: handshakeV44.refresh()
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    font.pixelSize: 15
+
+                    text: handshakeV44.rtt > 0
+                        ? "Handshake RTT: " + handshakeV44.rtt + " мс"
+                        : "Handshake RTT: —"
+
+                    color: {
+                        var ms = handshakeV44.rtt
+                        if (ms < 0) return "#999999"
+                        if (ms < 100) return "#4CAF50"
+                        if (ms < 200) return "#FFC107"
+                        if (ms < 300) return "#FF9800"
+                        return "#F44336"
+                    }
+                }
             }
 
             ServerLatencyBadge {

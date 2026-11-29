@@ -18,6 +18,7 @@ class ServerLatencyUiController : public QObject
     Q_PROPERTY(bool isDefaultServerTesting READ isDefaultServerTesting NOTIFY defaultServerLatencyChanged)
 
 public:
+    Q_INVOKABLE int handshakeRttMs() const;
     explicit ServerLatencyUiController(ServerLatencyController *latencyController, ServersController *serversController,
                                        ServersModel *serversModel, QObject *parent = nullptr);
 

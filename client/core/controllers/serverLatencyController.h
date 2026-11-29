@@ -21,6 +21,8 @@ public:
     explicit ServerLatencyController(ServersController *serversController, SettingsController *settingsController,
                                      ConnectionController *connectionController, QObject *parent = nullptr);
 
+    int handshakeRttMs() const;
+
     void testAllServers();
     void testDefaultServer();
 
