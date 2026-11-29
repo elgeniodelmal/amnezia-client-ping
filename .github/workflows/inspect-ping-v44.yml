@@ -1,0 +1,121 @@
+
+name: Inspect Ping V4.4 Integration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+          submodules: recursive
+
+      - name: Inspect Android VPN architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p ping-report
+
+          git rev-parse HEAD \
+            > ping-report/commit.txt
+
+          git submodule status --recursive \
+            > ping-report/submodules.txt
+
+          find client -type f \
+            \( -name "*.java" \
+            -o -name "*.kt" \
+            -o -name "*.cpp" \
+            -o -name "*.h" \
+            -o -name "*.go" \
+            -o -name "AndroidManifest.xml" \) \
+            | sort > ping-report/source-files.txt
+
+          scan() {
+            local PATTERN="$1"
+            local OUTPUT="$2"
+
+            local RC=0
+
+            git grep --recurse-submodules \
+              -n -i -E -C 6 "$PATTERN" \
+              -- '*.cpp' '*.h' '*.java' '*.kt' '*.go' \
+              > "ping-report/$OUTPUT" || RC=$?
+
+            if [ "$RC" -gt 1 ]; then
+              return "$RC"
+            fi
+          }
+
+          scan \
+            'Sending handshake initiation|Received handshake response|last_handshake|lastHandshake|handshakeTime' \
+            handshake.txt
+
+          scan \
+            'tunnel\.log|tunnelLog|ringlogger|RingLogger|LogWriter|LogReader|wgSetLogger|setLogger' \
+            logging.txt
+
+          scan \
+            'VpnService|VpnService\.protect|protectSocket|GoBackend|AwgBackend|wgTurnOn|wgGetConfig' \
+            android-vpn.txt
+
+          scan \
+            'QAndroidJni|QJniObject|JNIEXPORT|RegisterNatives|nativeOn|QAndroidService' \
+            native-bridge.txt
+
+          scan \
+            'isConnectedChanged|isConnectionInProgressChanged|ServerLatencyController|connectionStateChanged' \
+            controllers.txt
+
+          scan \
+            'private_key|public_key|allowed_ip|persistent_keepalive|IpcSet' \
+            config-handling.txt
+
+          wc -l ping-report/*.txt
+
+      - name: Collect relevant controller sources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          find client -type f \
+            \( -iname '*serverlatencycontroller*' \
+            -o -iname '*connectioncontroller*' \
+            -o -iname '*latencyprobe*' \
+            -o -iname '*loggingcontroller*' \
+            -o -iname '*androidvpn*' \
+            -o -iname '*androidservice*' \
+            -o -iname '*logmanager*' \
+            -o -name 'PageHome.qml' \
+            -o -name 'android.cmake' \) \
+            -print0 |
+          while IFS= read -r -d '' FILE; do
+            DEST="ping-report/sources/$FILE"
+            mkdir -p "$(dirname "$DEST")"
+            cp "$FILE" "$DEST"
+          done
+
+      - name: Upload integration report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amnezia-Ping-V44-Inspection
+          path: ping-report/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Summary
+        run: |
+          echo "## Ping V4.4 inspection" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Source inspection completed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Repository source unchanged" >> "$GITHUB_STEP_SUMMARY"
+          echo "- APK build not required" >> "$GITHUB_STEP_SUMMARY"
