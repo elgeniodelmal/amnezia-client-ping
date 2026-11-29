@@ -1,0 +1,316 @@
+
+name: Apply Ping V4.4 Handshake RTT
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - name: Add handshake RTT reader
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          from pathlib import Path
+
+          h = Path("client/core/controllers/serverLatencyController.h")
+          cpp = Path("client/core/controllers/serverLatencyController.cpp")
+
+          header = h.read_text()
+          source = cpp.read_text()
+
+          if "handshakeRttMs() const" not in header:
+              anchor = "    void testAllServers();"
+              assert header.count(anchor) == 1
+              header = header.replace(
+                  anchor,
+                  "    int handshakeRttMs() const;\n\n" + anchor
+              )
+
+          if "ServerLatencyController::handshakeRttMs()" not in source:
+              source = source.replace(
+                  '#include <QJsonDocument>',
+                  '''#include <QJsonDocument>
+          #include <QDateTime>
+          #include <QRegularExpression>
+          #include "core/controllers/logsController.h"''',
+                  1
+              )
+
+              source += r'''
+
+          int ServerLatencyController::handshakeRttMs() const
+          {
+          #ifdef Q_OS_ANDROID
+              if (!m_connectionController->isConnected())
+                  return -1;
+
+              const QString log = LogsController::readTail(
+                  LogsController::Stream::Tunnel,
+                  nullptr,
+                  128 * 1024
+              );
+
+              static const QRegularExpression pattern(
+                  QStringLiteral(
+                      R"((\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+\+0000\s+(\d+)\s+\d+\s+\w\s+AmneziaWG/([^:]+):\s+peer\(([^)]+)\)\s+-\s+(Sending handshake initiation|Received handshake response))"
+                  )
+              );
+
+              QHash<QString, QDateTime> pending;
+              int latest = -1;
+
+              const QDateTime now = QDateTime::currentDateTimeUtc();
+              const int year = now.date().year();
+
+              auto matches = pattern.globalMatch(log);
+
+              while (matches.hasNext()) {
+                  const auto match = matches.next();
+
+                  QDateTime stamp = QDateTime::fromString(
+                      QString::number(year) + "-" + match.captured(1),
+                      QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")
+                  );
+
+                  stamp.setTimeZone(QTimeZone::utc());
+
+                  if (!stamp.isValid())
+                      continue;
+
+                  if (stamp > now.addSecs(60))
+                      stamp = stamp.addYears(-1);
+
+                  const QString key =
+                      match.captured(2) + "/" +
+                      match.captured(3) + "/" +
+                      match.captured(4);
+
+                  if (match.captured(5).startsWith("Sending")) {
+                      pending.insert(key, stamp);
+                      continue;
+                  }
+
+                  if (!pending.contains(key))
+                      continue;
+
+                  const qint64 ms = pending.take(key).msecsTo(stamp);
+                  const qint64 age = stamp.msecsTo(now);
+
+                  if (ms > 0 && ms < 5000 &&
+                      age >= 0 && age < 180000) {
+                      latest = static_cast<int>(ms);
+                  }
+              }
+
+              return latest;
+          #else
+              return -1;
+          #endif
+          }
+          '''
+              source = source.replace(
+                  "#include <QDateTime>",
+                  "#include <QDateTime>\n#include <QTimeZone>",
+                  1
+              )
+
+          h.write_text(header)
+          cpp.write_text(source)
+
+          print("Handshake RTT reader added")
+          PY
+
+      - name: Expose RTT to QML
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          from pathlib import Path
+          import re
+
+          h = Path("client/ui/controllers/serverLatencyUiController.h")
+          cpp = Path("client/ui/controllers/serverLatencyUiController.cpp")
+
+          header = h.read_text()
+          source = cpp.read_text()
+
+          if "Q_INVOKABLE int handshakeRttMs()" not in header:
+              anchor = "public:"
+              assert anchor in header
+              header = header.replace(
+                  anchor,
+                  anchor + "\n    Q_INVOKABLE int handshakeRttMs() const;",
+                  1
+              )
+
+          if "ServerLatencyUiController::handshakeRttMs()" not in source:
+              member = re.search(
+                  r"ServerLatencyController\s*\*\s*(m_\w+)",
+                  header
+              )
+
+              if not member:
+                  raise RuntimeError(
+                      "Latency controller member not found"
+                  )
+
+              name = member.group(1)
+
+              source += (
+                  "\nint ServerLatencyUiController::handshakeRttMs() const\n"
+                  "{\n"
+                  f"    return {name}->handshakeRttMs();\n"
+                  "}\n"
+              )
+
+          h.write_text(header)
+          cpp.write_text(source)
+
+          print("QML bridge added")
+          PY
+
+      - name: Add RTT indicator and reset HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          from pathlib import Path
+
+          p = Path("client/ui/qml/Pages2/PageHome.qml")
+          s = p.read_text()
+
+          if "id: handshakeV44" not in s:
+              anchor = "            ServerLatencyBadge {"
+              assert s.count(anchor) == 1
+
+              block = '''
+                      Item {
+                          id: handshakeV44
+
+                          Layout.fillWidth: true
+                          Layout.preferredHeight: 30
+
+                          visible: ConnectionController.isConnected
+
+                          property int rtt: -1
+                          property int lastLogged: -2
+
+                          function refresh() {
+                              if (!visible) {
+                                  rtt = -1
+                                  lastLogged = -2
+                                  return
+                              }
+
+                              rtt = ServerLatencyController.handshakeRttMs()
+
+                              if (rtt !== lastLogged) {
+                                  console.log("[PingV44] Handshake RTT:", rtt)
+                                  lastLogged = rtt
+                              }
+                          }
+
+                          onVisibleChanged: refresh()
+
+                          Timer {
+                              interval: 2000
+                              repeat: true
+                              running: handshakeV44.visible
+                              onTriggered: handshakeV44.refresh()
+                          }
+
+                          Text {
+                              anchors.centerIn: parent
+                              font.pixelSize: 15
+
+                              text: handshakeV44.rtt > 0
+                                  ? "Handshake RTT: " + handshakeV44.rtt + " мс"
+                                  : "Handshake RTT: —"
+
+                              color: {
+                                  var ms = handshakeV44.rtt
+                                  if (ms < 0) return "#999999"
+                                  if (ms < 100) return "#4CAF50"
+                                  if (ms < 200) return "#FFC107"
+                                  if (ms < 300) return "#FF9800"
+                                  return "#F44336"
+                              }
+                          }
+                      }
+
+          '''
+              s = s.replace(anchor, block + anchor, 1)
+
+          if "id: httpsResetV44" not in s:
+              anchor = "                Component.onDestruction: cancelTest()"
+              assert s.count(anchor) == 1
+
+              block = '''
+                          Connections {
+                              id: httpsResetV44
+                              target: ConnectionController
+
+                              function onIsConnectedChanged() {
+                                  httpsLatencyV3.cancelTest()
+                                  httpsLatencyV3.latency = -1
+                              }
+                          }
+
+          '''
+              s = s.replace(anchor, block + anchor, 1)
+
+          p.write_text(s)
+
+          print("RTT indicator added")
+          PY
+
+      - name: Verify patch
+        run: |
+          git diff --check
+          git diff --stat
+
+          grep -n "handshakeRttMs" \
+            client/core/controllers/serverLatencyController.h \
+            client/core/controllers/serverLatencyController.cpp \
+            client/ui/controllers/serverLatencyUiController.h \
+            client/ui/controllers/serverLatencyUiController.cpp
+
+      - name: Save V4.4
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add \
+            client/core/controllers/serverLatencyController.h \
+            client/core/controllers/serverLatencyController.cpp \
+            client/ui/controllers/serverLatencyUiController.h \
+            client/ui/controllers/serverLatencyUiController.cpp \
+            client/ui/qml/Pages2/PageHome.qml
+
+          if git diff --cached --quiet; then
+            echo "No changes required"
+            exit 0
+          fi
+
+          git commit -m "Add V4.4 handshake RTT indicator"
+          git push origin HEAD:dev
